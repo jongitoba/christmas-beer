@@ -391,6 +391,16 @@ async function route(ctx: Ctx): Promise<Response> {
     return json({ ok: true });
   }
 
+  if (parts.length === 4 && parts[0] === 'admin' && parts[1] === 'participants' && parts[3] === 'reset' && method === 'POST') {
+    requireAdmin(ctx);
+    const person = await db.getParticipant(env.DB, idFrom(parts[2]));
+    if (!person) throw new HttpError(404, 'Fant ikke personen');
+    await requireOpenTasting(env, person.year);
+    if (await db.countBeersBroughtBy(env.DB, person.id)) throw new HttpError(409, 'Personen har tatt med øl. Slett ølet først.');
+    await db.resetParticipant(env.DB, person.id);
+    return json({ ok: true });
+  }
+
   throw new HttpError(404, 'Fant ikke');
 }
 
@@ -427,15 +437,11 @@ export async function handleApi(request: Request, env: Env): Promise<Response> {
     const session = token ? await verifySession(token, env.SESSION_SECRET!) : null;
     if (!session) return json({ error: 'Ikke logget inn' }, 401);
 
+    // Someone who is not marked as joined (admin reset them, or they never picked a name) has no name.
     let me: db.Participant | null = null;
     if (session.participantId) {
       const p = await db.getParticipant(env.DB, session.participantId);
-      if (p && p.year === currentYear()) me = p;
-    }
-    // Sessions from before joined_at existed already picked a name, which is what joining means.
-    if (me && !me.joined) {
-      await db.markJoined(env.DB, me.id);
-      me = { ...me, joined: true };
+      if (p && p.year === currentYear() && p.joined) me = p;
     }
     return await route({ request, env, url, session, me });
   } catch (e) {

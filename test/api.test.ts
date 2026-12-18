@@ -404,15 +404,49 @@ test('only people who have picked their name count as taking part this year', as
   assert.equal((await kari.call('GET', '/api/participants')).body.length, DEFAULT_PARTICIPANTS.length + 1);
 });
 
-test('a session from before joining existed is counted once it is used', async () => {
+test('a session for a name that is not joined has no name until it is picked', async () => {
   const env = makeEnv();
   const c = client(env);
   await c.call('POST', '/api/login', { code: 'jul' });
   const list = (await c.call('GET', '/api/participants')).body as Json[];
   const elise = list.find((p) => p.name === 'Elise')!;
   c.setCookie(await signSession(newSession('member', elise.id), SECRET));
+  assert.equal((await c.call('GET', '/api/me')).body.participant, null);
   const people = (await c.call('GET', '/api/tasting')).body.participants as Json[];
-  assert.deepEqual(people.filter((p) => p.joined).map((p) => p.name), ['Elise']);
+  assert.deepEqual(people.filter((p) => p.joined), []);
+});
+
+test('admin can reset a participant: logged out, not counted, scores and comments gone', async () => {
+  const env = makeEnv();
+  const ola = client(env);
+  const kari = client(env);
+  const jon = client(env);
+  await ola.join('jul', 'Ola');
+  await kari.join('jul', 'Kari');
+  await jon.join('nisse', 'Jon');
+  const beer = (await kari.call('POST', '/api/beers', { name: 'Juleøl' })).body;
+  await jon.call('PUT', `/api/ratings/${beer.id}`, { scores: { smak: 8 }, comment: 'Fin' });
+  const olaId = (await ola.call('GET', '/api/me')).body.participant.id;
+  const jonId = (await jon.call('GET', '/api/me')).body.participant.id;
+  const kariId = (await kari.call('GET', '/api/me')).body.participant.id;
+
+  assert.equal((await ola.call('POST', `/api/admin/participants/${jonId}/reset`)).status, 403);
+  assert.equal((await jon.call('POST', `/api/admin/participants/${kariId}/reset`)).status, 409, 'brought a beer');
+  assert.equal((await jon.call('POST', '/api/admin/participants/99999/reset')).status, 404);
+  assert.equal((await jon.call('POST', `/api/admin/participants/${olaId}/reset`)).status, 200);
+
+  // Ola's old cookie no longer has a name, and using it does not join her again.
+  assert.equal((await ola.call('GET', '/api/me')).body.participant, null);
+  const people = (await jon.call('GET', '/api/tasting')).body.participants as Json[];
+  assert.deepEqual(people.filter((p) => p.joined).map((p) => p.name).sort(), ['Jon', 'Kari']);
+  assert.equal(people.length, DEFAULT_PARTICIPANTS.length + 3, 'the name stays in the list');
+
+  // Resetting someone who scored removes the scores.
+  assert.equal((await jon.call('POST', `/api/admin/participants/${jonId}/reset`)).status, 200);
+  const after = (await kari.call('GET', '/api/tasting')).body;
+  assert.equal(after.beers[0].raterCount, 0);
+  // Picking the name again works.
+  assert.equal(await ola.join('jul', 'Ola'), olaId);
 });
 
 test('upgrading an old database marks people who already took part as joined', async () => {

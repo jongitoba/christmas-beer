@@ -64,7 +64,12 @@ import Base from '../layouts/Base.astro';
                 h('tr', {},
                   h('td', {}, p.name),
                   h('td', { className: 'n' }, p.joined ? `${p.completed}/${total}` : h('span', { className: 'muted' }, 'Ikke med ennå')),
-                  h('td', { className: 'n' }, h('button', {
+                  h('td', { className: 'n' },
+                    p.joined && !t.revealed && h('button', {
+                      type: 'button', className: 'link', style: 'margin-right: 12px',
+                      onclick: () => confirm(`Nullstille ${p.name}? De blir logget ut, telles ikke med lenger, og alle karakterene og kommentarene deres blir slettet.`) && run(() => api('POST', `/api/admin/participants/${p.id}/reset`)),
+                    }, 'Nullstill'),
+                    h('button', {
                     type: 'button', className: 'link',
                     onclick: () => confirm(`Slette ${p.name}? Alle karakterene deres blir også slettet.`) && run(() => api('DELETE', `/api/admin/participants/${p.id}`)),
                   }, 'Slett')),

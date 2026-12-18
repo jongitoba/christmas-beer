@@ -8,7 +8,10 @@ export interface Criterion {
   label: string;
 }
 
-/** Criteria for new tastings. Each tasting stores its own copy, so editing this list never changes earlier years. */
+/**
+ * Starting criteria. New tastings copy the admin-managed list in D1 (settings.criteria), which
+ * falls back to this one until the admin first changes it. Each tasting stores its own copy.
+ */
 export const CRITERIA: readonly Criterion[] = [
   { key: 'utseende', label: 'Utseende' },
   { key: 'lyd', label: 'Lyd' },

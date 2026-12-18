@@ -4,6 +4,7 @@ import worker, { currentYear, type Env } from '../worker/index.ts';
 import { DEFAULT_PARTICIPANTS } from '../worker/config.ts';
 import { newSession, signSession, SESSION_COOKIE } from '../worker/session.ts';
 import { createTestDb } from './helpers/fake-d1.ts';
+import * as db from '../worker/db.ts';
 
 const BASE = 'https://christmas-beer.jonoba.no';
 const SECRET = 'test-session-secret-that-is-long-enough';
@@ -479,4 +480,63 @@ test('upgrading an old database marks people who already took part as joined', a
     Object.fromEntries(people.map((p) => [p.name, p.joined])),
     { Absent: false, Bringer: true, Commenter: true, Rater: true },
   );
+});
+
+test('admin can add a criterion: counts from this year onwards, earlier years keep theirs', async () => {
+  const env = makeEnv();
+  const ola = client(env);
+  const jon = client(env);
+  await ola.join('jul', 'Ola');
+  await jon.join('nisse', 'Jon');
+  // An earlier, revealed year with the old criteria.
+  await env.DB.prepare("INSERT INTO tastings (year, criteria, revealed_at) VALUES (?, ?, datetime('now'))")
+    .bind(YEAR - 1, JSON.stringify([{ key: 'smak', label: 'Smak' }])).run();
+
+  assert.equal((await ola.call('POST', '/api/admin/criteria', { label: 'Ettersmak' })).status, 403);
+  assert.equal((await ola.call('GET', '/api/admin/criteria')).status, 403);
+  const added = await jon.call('POST', '/api/admin/criteria', { label: '  Ettersmak på tunga ' });
+  assert.equal(added.status, 201);
+  assert.deepEqual(added.body, { key: 'ettersmak-pa-tunga', label: 'Ettersmak på tunga' });
+  assert.equal((await jon.call('POST', '/api/admin/criteria', { label: 'ettersmak PÅ tunga' })).status, 409, 'duplicate');
+  assert.equal((await jon.call('POST', '/api/admin/criteria', { label: '!!' })).status, 400);
+  assert.equal((await jon.call('POST', '/api/admin/criteria', { label: '' })).status, 400);
+
+  // This year has it, and it can be scored.
+  const tasting = (await ola.call('GET', '/api/tasting')).body;
+  assert.equal(tasting.criteria.at(-1).key, 'ettersmak-pa-tunga');
+  const beer = (await ola.call('POST', '/api/beers', { name: 'Juleøl' })).body;
+  assert.equal((await ola.call('PUT', `/api/ratings/${beer.id}`, { scores: { 'ettersmak-pa-tunga': 9 } })).status, 200);
+  // The earlier year is untouched, and next year starts with it.
+  assert.deepEqual((await db.getTasting(env.DB, YEAR - 1))!.criteria.map((c) => c.key), ['smak']);
+  const next = await db.ensureTasting(env.DB, YEAR + 1);
+  assert.equal(next.criteria.at(-1)!.key, 'ettersmak-pa-tunga');
+  assert.equal(next.criteria.length, 7);
+});
+
+test('admin can remove a criterion only while nobody has scored it this year', async () => {
+  const env = makeEnv();
+  const ola = client(env);
+  const jon = client(env);
+  await ola.join('jul', 'Ola');
+  await jon.join('nisse', 'Jon');
+  const beer = (await ola.call('POST', '/api/beers', { name: 'Juleøl' })).body;
+  await ola.call('PUT', `/api/ratings/${beer.id}`, { scores: { smak: 8 } });
+
+  assert.equal((await ola.call('DELETE', '/api/admin/criteria/lyd')).status, 403);
+  assert.equal((await jon.call('DELETE', '/api/admin/criteria/smak')).status, 409, 'already scored');
+  assert.equal((await jon.call('DELETE', '/api/admin/criteria/finnes-ikke')).status, 404);
+  assert.equal((await jon.call('DELETE', '/api/admin/criteria/lyd')).status, 200);
+  const state = (await jon.call('GET', '/api/admin/criteria')).body;
+  assert.ok(!state.current.some((c: Json) => c.key === 'lyd'));
+  assert.ok(!state.defaults.some((c: Json) => c.key === 'lyd'));
+  assert.equal((await ola.call('PUT', `/api/ratings/${beer.id}`, { scores: { lyd: 8 } })).status, 400);
+
+  // Once this year is revealed, changes only affect the years after it.
+  await jon.call('POST', '/api/admin/reveal', { year: YEAR, revealed: true });
+  assert.equal((await jon.call('DELETE', '/api/admin/criteria/smak')).status, 200);
+  assert.equal((await jon.call('POST', '/api/admin/criteria', { label: 'Lukt' })).status, 201);
+  const after = (await jon.call('GET', '/api/admin/criteria')).body;
+  assert.equal(after.open, false);
+  assert.ok(after.current.some((c: Json) => c.key === 'smak') && !after.current.some((c: Json) => c.key === 'lukt'));
+  assert.ok(!after.defaults.some((c: Json) => c.key === 'smak') && after.defaults.some((c: Json) => c.key === 'lukt'));
 });

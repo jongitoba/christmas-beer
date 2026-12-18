@@ -56,6 +56,12 @@ const SCHEMA = [
     PRIMARY KEY (participant_id, beer_id)
   )`,
   `CREATE INDEX IF NOT EXISTS comments_beer ON comments(beer_id)`,
+  // Small key/value store. 'criteria' holds the criteria new tastings start with
+  // (JSON, same shape as tastings.criteria); without a row, CRITERIA from score.ts is used.
+  `CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  )`,
 ];
 
 const ready = new WeakSet<D1Database>();
@@ -151,19 +157,45 @@ export async function getTasting(db: D1Database, year: number): Promise<Tasting 
 }
 
 /**
- * Returns the tasting for a year. If it does not exist yet, creates it with the current
- * criteria and the given starting participants. The participants are added only on
+ * Returns the tasting for a year. If it does not exist yet, creates it with the criteria
+ * for new years (getDefaultCriteria) and the given starting participants. The participants are added only on
  * creation, so people the admin deletes later do not come back.
  */
 export async function ensureTasting(db: D1Database, year: number, participants: readonly string[] = []): Promise<Tasting> {
   const existing = await getTasting(db, year);
   if (existing) return existing;
-  const created = await db.prepare('INSERT OR IGNORE INTO tastings (year, criteria) VALUES (?, ?)').bind(year, JSON.stringify(CRITERIA)).run();
+  const criteria = await getDefaultCriteria(db);
+  const created = await db.prepare('INSERT OR IGNORE INTO tastings (year, criteria) VALUES (?, ?)').bind(year, JSON.stringify(criteria)).run();
   // Only the request that actually created the row adds the participants.
   if (created.meta.changes === 1 && participants.length) {
     await db.batch(participants.map((name) => db.prepare('INSERT OR IGNORE INTO participants (year, name) VALUES (?, ?)').bind(year, name)));
   }
   return (await getTasting(db, year))!;
+}
+
+/** The criteria a new year's tasting starts with: what the admin has set, or CRITERIA from score.ts. */
+export async function getDefaultCriteria(db: D1Database): Promise<Criterion[]> {
+  const value = await db.prepare("SELECT value FROM settings WHERE key = 'criteria'").first<string>('value');
+  return value ? JSON.parse(value) : [...CRITERIA];
+}
+
+export async function setDefaultCriteria(db: D1Database, criteria: readonly Criterion[]): Promise<void> {
+  await db
+    .prepare("INSERT INTO settings (key, value) VALUES ('criteria', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    .bind(JSON.stringify(criteria))
+    .run();
+}
+
+export async function setTastingCriteria(db: D1Database, year: number, criteria: readonly Criterion[]): Promise<void> {
+  await db.prepare('UPDATE tastings SET criteria = ? WHERE year = ?').bind(JSON.stringify(criteria), year).run();
+}
+
+/** How many scores have been given for one criterion in a year. */
+export async function countRatingsForCriterion(db: D1Database, year: number, criterion: string): Promise<number> {
+  return (await db
+    .prepare('SELECT COUNT(*) AS n FROM ratings r JOIN beers b ON b.id = r.beer_id WHERE b.year = ? AND r.criterion = ?')
+    .bind(year, criterion)
+    .first<number>('n')) ?? 0;
 }
 
 export async function listTastings(db: D1Database): Promise<{ year: number; revealed: boolean; beerCount: number }[]> {

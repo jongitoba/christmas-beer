@@ -7,7 +7,7 @@ import Base from '../layouts/Base.astro';
 </Base>
 
 <script>
-  import { api, beerMeta, showAdminLink, type Me, type Tasting, type YearSummary } from '../client/api.ts';
+  import { api, beerMeta, showAdminLink, type CriteriaState, type Me, type Tasting, type YearSummary } from '../client/api.ts';
   import { $, h, render } from '../client/dom.ts';
 
   const content = $('#content');
@@ -19,8 +19,10 @@ import Base from '../layouts/Base.astro';
       render(content, h('p', { className: 'muted' }, 'Denne siden er bare for admin. Logg inn med admin-koden for å få tilgang.'));
       return;
     }
-    const [tasting, years] = await Promise.all([api<Tasting>('GET', '/api/tasting'), api<YearSummary[]>('GET', '/api/years')]);
-    draw(tasting, years);
+    const [tasting, years, criteria] = await Promise.all([
+      api<Tasting>('GET', '/api/tasting'), api<YearSummary[]>('GET', '/api/years'), api<CriteriaState>('GET', '/api/admin/criteria'),
+    ]);
+    draw(tasting, years, criteria);
   }
 
   const run = async (action: () => Promise<unknown>) => {
@@ -34,7 +36,37 @@ import Base from '../layouts/Base.astro';
 
   const reveal = (year: number, revealed: boolean) => run(() => api('POST', '/api/admin/reveal', { year, revealed }));
 
-  function draw(t: Tasting, years: YearSummary[]) {
+  function criteriaSection(c: CriteriaState) {
+    // While this year is open, changes apply from this year; once revealed, from next year.
+    const list = c.open ? c.current : c.defaults;
+    const input = h('input', { type: 'text', name: 'label', required: true, maxlength: 30, placeholder: 'F.eks. Ettersmak', 'aria-label': 'Nytt kriterium' });
+    const form = h('form', {
+      className: 'row', style: 'margin-top: 12px',
+      onsubmit: (e: SubmitEvent) => {
+        e.preventDefault();
+        const label = input.value.trim();
+        if (label) run(() => api('POST', '/api/admin/criteria', { label }));
+      },
+    }, input, h('button', { type: 'submit' }, 'Legg til'));
+    return h('section', { className: 'card' },
+      h('h2', { style: 'margin-top: 0' }, 'Kriterier'),
+      h('p', { className: 'small muted', style: 'margin-top: 0' },
+        c.open
+          ? `Endringer gjelder fra ${c.year} og fremover. Tidligere år beholder sine kriterier. Et kriterium kan bare fjernes før noen har gitt karakter på det.`
+          : `${c.year} er avslørt og låst, så endringer gjelder fra ${c.year + 1}. Tidligere år beholder sine kriterier.`),
+      h('table', {}, h('tbody', {}, list.map((k) =>
+        h('tr', {},
+          h('td', {}, k.label),
+          h('td', { className: 'n' }, list.length > 1 && h('button', {
+            type: 'button', className: 'link',
+            onclick: () => confirm(`Fjerne «${k.label}»?`) && run(() => api('DELETE', `/api/admin/criteria/${encodeURIComponent(k.key)}`)),
+          }, 'Fjern')),
+        )))),
+      form,
+    );
+  }
+
+  function draw(t: Tasting, years: YearSummary[], criteria: CriteriaState) {
     const total = t.beers.length;
     const joined = t.participants.filter((p) => p.joined);
     const done = joined.filter((p) => total && p.completed === total).length;
@@ -53,6 +85,8 @@ import Base from '../layouts/Base.astro';
           t.revealed && h('a', { href: '/resultater/' }, 'Gå til resultatene →'),
         ),
       ),
+
+      criteriaSection(criteria),
 
       h('section', { className: 'card' },
         h('h2', { style: 'margin-top: 0' }, 'Deltakere'),

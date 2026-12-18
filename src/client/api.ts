@@ -93,6 +93,15 @@ export interface History {
   years: HistoryYear[];
 }
 
+/** GET /api/admin/criteria: this year's criteria and the list new years start with. */
+export interface CriteriaState {
+  year: number;
+  /** false once this year is revealed: then changes only affect next year. */
+  open: boolean;
+  current: Criterion[];
+  defaults: Criterion[];
+}
+
 export interface YearSummary {
   year: number;
   revealed: boolean;

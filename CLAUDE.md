@@ -46,8 +46,11 @@ Domain rules that the code depends on:
 - Scores are 1–11, entered with up to 2 decimals (averages shown with 3), stored as integer thousandths.
 - A beer's overall score is the average per criterion over everyone who scored it,
   then the mean of those criterion averages. Missing scores are left out.
-- Criteria live in `src/lib/score.ts`. Each tasting stores its own copy, so editing the
-  list only affects new years.
+- Each tasting stores its own copy of the criteria. New years copy the list in the `settings`
+  table (key `criteria`), which starts as `CRITERIA` in `src/lib/score.ts`. The admin page can
+  add or remove criteria: a change applies to the current year (while it is not revealed) and
+  to all later years; earlier years never change. A criterion can only be removed from the
+  current year while nobody has scored it. New criteria count equally in the overall score.
 - Before the admin reveals a year, people only see their own scores and comments. Revealed
   years are locked. `/api/history` and the "Alle år" charts only use revealed years.
 - Each new year starts with a pre-filled name list (`DEFAULT_PARTICIPANTS` in `worker/config.ts`)

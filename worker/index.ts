@@ -18,7 +18,7 @@ import {
 } from './session.ts';
 import * as db from './db.ts';
 import { DEFAULT_PARTICIPANTS } from './config.ts';
-import { rank, summarize, toMilli } from '../src/lib/score.ts';
+import { rank, summarize, toMilli, type Criterion } from '../src/lib/score.ts';
 
 export interface Env {
   ASSETS: Fetcher;
@@ -112,6 +112,61 @@ function beerInput(body: Record<string, unknown>): db.BeerInput {
     // Left out of the body: keep the current description (only matters for PATCH).
     description: body.description === undefined ? undefined : cleanText(body.description, 'Beskrivelsen', DESCRIPTION_MAX, false),
   };
+}
+
+const CRITERION_LABEL_MAX = 30;
+const MAX_CRITERIA = 12;
+
+/** A stable key for a new criterion, made from its label: "Ettersmak på tunga" → "ettersmak-pa-tunga". */
+export const criterionKey = (label: string) =>
+  label
+    .toLowerCase()
+    .replace(/æ/g, 'ae').replace(/ø/g, 'o').replace(/å/g, 'a')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+
+/**
+ * The criteria the admin manages: this year's (while it is not revealed) and the list new
+ * years start with. A change applies to both, so it counts from this year and onwards.
+ * Revealed years are locked and never change.
+ */
+async function criteriaState(env: Env) {
+  const [tasting, defaults] = await Promise.all([thisYearsTasting(env), db.getDefaultCriteria(env.DB)]);
+  return { year: tasting.year, open: !tasting.revealed, current: tasting.criteria, defaults };
+}
+
+async function addCriterion(env: Env, rawLabel: unknown) {
+  const label = cleanText(rawLabel, 'Navnet på kriteriet', CRITERION_LABEL_MAX);
+  const { year, open, current, defaults } = await criteriaState(env);
+  const lists = open ? [current, defaults] : [defaults];
+  const all = lists.flat();
+  if (all.some((c) => c.label.toLocaleLowerCase('nb') === label.toLocaleLowerCase('nb'))) throw new HttpError(409, `«${label}» finnes allerede`);
+  if (lists.some((l) => l.length >= MAX_CRITERIA)) throw new HttpError(409, `Det kan være maks ${MAX_CRITERIA} kriterier`);
+  const base = criterionKey(label);
+  if (!base) throw new HttpError(400, 'Navnet må inneholde minst én bokstav eller ett tall');
+  let key = base;
+  for (let n = 2; all.some((c) => c.key === key); n++) key = `${base}-${n}`;
+  const criterion: Criterion = { key, label };
+  if (open) await db.setTastingCriteria(env.DB, year, [...current, criterion]);
+  await db.setDefaultCriteria(env.DB, [...defaults, criterion]);
+  return criterion;
+}
+
+async function removeCriterion(env: Env, key: string) {
+  const { year, open, current, defaults } = await criteriaState(env);
+  const inCurrent = open && current.some((c) => c.key === key);
+  const inDefaults = defaults.some((c) => c.key === key);
+  if (!inCurrent && !inDefaults) throw new HttpError(404, 'Fant ikke kriteriet');
+  if ((inCurrent && current.length === 1) || (inDefaults && defaults.length === 1)) throw new HttpError(409, 'Det må være minst ett kriterium');
+  if (inCurrent) {
+    if (await db.countRatingsForCriterion(env.DB, year, key)) {
+      throw new HttpError(409, 'Noen har allerede gitt karakter på dette kriteriet i år, så det kan ikke fjernes');
+    }
+    await db.setTastingCriteria(env.DB, year, current.filter((c) => c.key !== key));
+  }
+  if (inDefaults) await db.setDefaultCriteria(env.DB, defaults.filter((c) => c.key !== key));
 }
 
 const idFrom = (text: string | undefined) => {
@@ -380,6 +435,22 @@ async function route(ctx: Ctx): Promise<Response> {
     const year = Number(body.year);
     if (!(await db.getTasting(env.DB, year))) throw new HttpError(404, 'Fant ikke smakingen');
     await db.setRevealed(env.DB, year, body.revealed === true);
+    return json({ ok: true });
+  }
+
+  if (path === '/api/admin/criteria' && method === 'GET') {
+    requireAdmin(ctx);
+    return json(await criteriaState(env));
+  }
+
+  if (path === '/api/admin/criteria' && method === 'POST') {
+    requireAdmin(ctx);
+    return json(await addCriterion(env, (await readBody(request)).label), 201);
+  }
+
+  if (parts.length === 3 && parts[0] === 'admin' && parts[1] === 'criteria' && method === 'DELETE') {
+    requireAdmin(ctx);
+    await removeCriterion(env, decodeURIComponent(parts[2]!));
     return json({ ok: true });
   }
 

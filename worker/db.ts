@@ -210,6 +210,15 @@ export async function markJoined(db: D1Database, id: number): Promise<void> {
   await db.prepare("UPDATE participants SET joined_at = datetime('now') WHERE id = ? AND joined_at IS NULL").bind(id).run();
 }
 
+/** Undoes joining: the person is no longer taking part, and their scores and comments are removed. */
+export async function resetParticipant(db: D1Database, id: number): Promise<void> {
+  await db.batch([
+    db.prepare('DELETE FROM ratings WHERE participant_id = ?').bind(id),
+    db.prepare('DELETE FROM comments WHERE participant_id = ?').bind(id),
+    db.prepare('UPDATE participants SET joined_at = NULL WHERE id = ?').bind(id),
+  ]);
+}
+
 export async function deleteParticipant(db: D1Database, id: number): Promise<void> {
   await db.prepare('DELETE FROM participants WHERE id = ?').bind(id).run();
 }
